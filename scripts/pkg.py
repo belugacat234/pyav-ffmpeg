@@ -59,32 +59,15 @@ gnutls_group = [
     ),
 ]
 
+# LGPL-only build for LatencyRelay: only the external codecs PyAV/aiortc actually need there.
+# Dropped (unused by aiortc and the app): lame, dav1d, libsvtav1, png, webp, opencore-amr,
+# and the GPL x264/x265.
 codec_group = [
-    Package(
-        name="lame",
-        source_url="http://deb.debian.org/debian/pool/main/l/lame/lame_3.100.orig.tar.gz",
-        sha256="ddfe36cab873794038ae2c1210557ad34857a4b6bdc515785d1da9e175b1da1e",
-        build_arguments=["--disable-gtktest"],
-    ),
     Package(
         name="opus",
         source_url="https://ftp.osuosl.org/pub/xiph/releases/opus/opus-1.6.1.tar.gz",
         sha256="6ffcb593207be92584df15b32466ed64bbec99109f007c82205f0194572411a1",
         build_arguments=["--disable-doc", "--disable-extra-programs"],
-    ),
-    Package(
-        name="dav1d",
-        source_url="https://code.videolan.org/videolan/dav1d/-/archive/1.5.3/dav1d-1.5.3.tar.bz2",
-        sha256="e099f53253f6c247580c554d53a13f1040638f2066edc3c740e4c2f15174ce22",
-        requires=["nasm"],
-        build_system="meson",
-    ),
-    Package(
-        name="libsvtav1",
-        source_url="https://gitlab.com/AOMediaCodec/SVT-AV1/-/archive/v4.1.0/SVT-AV1-v4.1.0.tar.bz2",
-        sha256="184162d3db3a4448882b17230413b4938ca252eef6b3c5e2f1236b2fcf497881",
-        build_system="cmake",
-        build_arguments=["-DBUILD_APPS=OFF", "-DBUILD_DEC=OFF", "-DBUILD_ENC=ON", "-DENABLE_NASM=ON"],
     ),
     Package(
         name="vpx",
@@ -97,53 +80,6 @@ codec_group = [
             "--disable-unit-tests",
             "--disable-dependency-tracking",
         ],
-    ),
-    Package(
-        name="png",
-        source_url="https://downloads.sourceforge.net/project/libpng/libpng16/1.6.58/libpng-1.6.58.tar.xz",
-        sha256="28eb403f51f0f7405249132cecfe82ea5c0ef97f1b32c5a65828814ae0d34775",
-        # avoid an assembler error on Windows
-        build_arguments=["PNG_COPTS=-fno-asynchronous-unwind-tables"],
-    ),
-    Package(
-        name="webp",
-        source_url="https://github.com/webmproject/libwebp/archive/refs/tags/v1.6.0.tar.gz",
-        sha256="93a852c2b3efafee3723efd4636de855b46f9fe1efddd607e1f42f60fc8f2136",
-        source_filename="webp-1.6.0.tar.gz",
-        build_system="cmake",
-        build_arguments=[
-            "-DWEBP_BUILD_ANIM_UTILS=OFF",
-            "-DWEBP_BUILD_CWEBP=OFF",
-            "-DWEBP_BUILD_DWEBP=OFF",
-            "-DWEBP_BUILD_GIF2WEBP=OFF",
-            "-DWE[118;1:3uBP_BUILD_IMG2WEBP=OFF",
-            "-DWEBP_BUILD_VWEBP=OFF",
-            "-DWEBP_BUILD_WEBPINFO=OFF",
-            "-DWEBP_BUILD_WEBPMUX=OFF",
-            "-DWEBP_BUILD_BUILD_EXTRAS=OFF",
-        ],
-    ),
-    Package(
-        name="opencore-amr",
-        source_url="https://downloads.sourceforge.net/project/opencore-amr/opencore-amr/opencore-amr-0.1.6.tar.gz",
-        sha256="483eb4061088e2b34b358e47540b5d495a96cd468e361050fae615b1809dc4a1",
-        build_arguments=["--disable-dependency-tracking"],
-    ),
-    Package(
-        name="x264",
-        source_url="https://code.videolan.org/videolan/x264/-/archive/b35605ace3ddf7c1a5d67a2eb553f034aef41d55/x264-b35605ace3ddf7c1a5d67a2eb553f034aef41d55.tar.bz2",
-        sha256="6eeb82934e69fd51e043bd8c5b0d152839638d1ce7aa4eea65a3fedcf83ff224",
-        # assembly contains textrels which are not supported by musl
-        build_arguments=(
-            "--disable-cli --disable-lsmash --disable-swscale --disable-ffms --disable-opencl --enable-strip" + (" --disable-asm" if is_musllinux else "")
-        ).split(" "),
-    ),
-    Package(
-        name="x265",
-        source_url="https://bitbucket.org/multicoreware/x265_git/downloads/x265_4.2.tar.gz",
-        sha256="40b1ea0453e0309f0eba934e0ddf533f8f6295966679e8894e8f1c1c8d5e1210",
-        build_system="cmake",
-        source_dir="source",
     ),
 ]
 

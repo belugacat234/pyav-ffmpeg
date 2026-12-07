@@ -61,6 +61,38 @@ def make_archive_deterministic(path: str) -> None:
             f.seek(size + (size % 2), 1)
 
 
+def check_lgpl_only(dest_dir: str, output_dir: str) -> None:
+    """Fail the build unless FFmpeg's own config says LGPL with no GPL, nonfree, x264 or x265 parts,
+    and write the configure line and licence next to the tarball (the release's build record)."""
+    config_h = os.path.join(os.path.abspath("build"), "ffmpeg", "build", "config.h")
+    with open(config_h, encoding="utf-8", errors="replace") as f:
+        text = f.read()
+    defines = {}
+    for line in text.splitlines():
+        parts = line.split(None, 2)
+        if len(parts) == 3 and parts[0] == "#define":
+            defines[parts[1]] = parts[2].strip()
+    licence = defines.get("FFMPEG_LICENSE", "").strip('"')
+    configuration = defines.get("FFMPEG_CONFIGURATION", "").strip('"')
+    problems = []
+    if not licence.startswith("LGPL"):
+        problems.append(f"FFMPEG_LICENSE is {licence!r}")
+    for flag in ("CONFIG_GPL", "CONFIG_NONFREE", "CONFIG_LIBX264", "CONFIG_LIBX265"):
+        if defines.get(flag) != "0":
+            problems.append(f"{flag} = {defines.get(flag)!r}")
+    for word in ("x264", "x265", "--enable-gpl", "--enable-nonfree"):
+        if word in configuration.replace("--disable-libx264", "").replace("--disable-libx265", ""):
+            problems.append(f"configure line contains {word}")
+    if glob.glob(os.path.join(dest_dir, "bin", "libx26*")) or glob.glob(os.path.join(dest_dir, "lib", "libx26*")):
+        problems.append("libx264/libx265 files in the output")
+    if problems:
+        raise SystemExit("LGPL check failed: " + "; ".join(problems))
+    os.makedirs(output_dir, exist_ok=True)
+    with open(os.path.join(output_dir, make_tarball_name() + ".buildinfo.txt"), "w", encoding="utf-8") as f:
+        f.write(f"FFMPEG_LICENSE: {licence}\nconfigure: {configuration}\n")
+    print(f"LGPL check passed: {licence}")
+
+
 def make_tarball_name() -> str:
     machine = platform.machine().lower()
     isArm64 = machine in {"arm64", "aarch64"}
@@ -150,26 +182,19 @@ def main():
             if plat == "Windows"
             else "--disable-mediafoundation"
         ),
-        "--enable-version3",
+        # LGPL-only: no --enable-version3 (nothing below needs it), never --enable-gpl / --enable-nonfree.
+        "--disable-gpl",
+        "--disable-nonfree",
+        "--disable-iconv",  # only used for subtitle charset conversion; drops the libiconv DLL
         "--enable-alsa" if use_alsa else "--disable-alsa",
         "--enable-gnutls" if use_gnutls else "--disable-gnutls",
-        "--enable-libdav1d",
-        "--enable-libmp3lame",
-        "--enable-libopencore-amrnb",
-        "--enable-libopencore-amrwb",
         "--enable-libopus",
-        "--enable-libsvtav1",
         "--enable-libvpx",
-        "--enable-libwebp",
+        "--disable-libx264",
+        "--disable-libx265",
         "--enable-libxcb" if plat == "Linux" else "--disable-libxcb",
         "--enable-zlib",
     ]
-
-    # x264/x265 are skipped on 32-bit ARM (armv7)
-    if not is_arm32:
-        ffmpeg_package.build_arguments.extend(
-            ["--enable-libx264", "--enable-libx265"]
-        )
 
     if use_cuda:
         ffmpeg_package.build_arguments.extend(["--enable-nvenc", "--enable-nvdec"])
@@ -231,11 +256,7 @@ def main():
 
     if use_gnutls:
         packages += gnutls_group
-    if is_arm32:
-        # x264/x265 are not built on 32-bit ARM (armv7)
-        packages += [p for p in codec_group if p.name not in {"x264", "x265"}]
-    else:
-        packages += codec_group
+    packages += codec_group
     packages += [ffmpeg_package]
 
     # Disable runtime CPU detection for opus on Windows ARM64
@@ -248,6 +269,8 @@ def main():
 
     for package in packages:
         builder.build(package, for_builder=package.name == "nasm")
+
+    check_lgpl_only(dest_dir, output_dir)
 
     if plat == "Windows":
         # fix .lib files being installed in the wrong directory

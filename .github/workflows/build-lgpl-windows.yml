@@ -1,0 +1,172 @@
+# LGPL-only FFmpeg + PyAV wheel for Windows x64 (LatencyRelay). No GPL or nonfree parts:
+# scripts/build-ffmpeg.py refuses to finish otherwise, and ci/check_wheel.py checks the wheel.
+name: build-lgpl-windows
+on:
+  push:
+    branches: ['lgpl-*']
+  workflow_dispatch:
+env:
+  PYAV_REF: v17.1.0
+jobs:
+  sources:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.14"
+      - name: Download and verify every source tarball (sha256 in scripts/pkg.py)
+        run: python scripts/grab.py
+      - uses: actions/upload-artifact@v6
+        with:
+          name: sources
+          path: source/*
+          if-no-files-found: error
+
+  ffmpeg:
+    needs: sources
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: 'msys2 {0}'
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.14"
+      - uses: actions/download-artifact@v7
+        with:
+          name: sources
+          path: source
+      - uses: msys2/setup-msys2@v2
+        with:
+          install: >-
+            base-devel
+            openssl-devel
+            mingw-w64-x86_64-pkgconf
+            mingw-w64-x86_64-gcc
+            mingw-w64-x86_64-nasm
+          msystem: MINGW64
+          path-type: inherit
+      - name: Build FFmpeg (LGPL only)
+        env:
+          CIBW_ARCHS: AMD64
+          CIBW_BEFORE_BUILD_WINDOWS: python scripts\build-ffmpeg.py C:\cibw\vendor
+          CIBW_BUILD: cp311-*
+          CIBW_REPAIR_WHEEL_COMMAND_WINDOWS: delvewheel repair --add-path C:\cibw\vendor\bin -w {dest_dir} {wheel}
+          CIBW_TEST_COMMAND: python -c "import dummy"
+        run: |
+          pip install cibuildwheel delvewheel
+          cibuildwheel --output-dir output
+          rm -f output/*.whl
+          pacman -Q mingw-w64-x86_64-gcc mingw-w64-x86_64-gcc-libs mingw-w64-x86_64-zlib mingw-w64-x86_64-winpthreads > output/msys2-packages.txt 2>&1 || true
+          ls -la output
+      - uses: actions/upload-artifact@v6
+        with:
+          name: ffmpeg-windows
+          path: output/
+          if-no-files-found: error
+
+  wheel:
+    needs: ffmpeg
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          path: fork
+      - uses: actions/checkout@v6
+        with:
+          repository: PyAV-Org/PyAV
+          ref: ${{ env.PYAV_REF }}
+          path: pyav
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.14"
+      - uses: actions/download-artifact@v7
+        with:
+          name: ffmpeg-windows
+          path: ffmpeg-out
+      - name: Unpack FFmpeg into C:\cibw\vendor (the prefix it was configured with)
+        shell: bash
+        run: |
+          mkdir -p /c/cibw/vendor
+          tar -xzf ffmpeg-out/ffmpeg-windows-x86_64.tar.gz -C /c/cibw/vendor
+          ls /c/cibw/vendor/bin
+      - name: Build PyAV wheel
+        shell: bash
+        working-directory: pyav
+        env:
+          CIBW_ARCHS: AMD64
+          CIBW_BUILD: cp314-win_amd64
+          CIBW_ENVIRONMENT_WINDOWS: INCLUDE=C:\\cibw\\vendor\\include LIB=C:\\cibw\\vendor\\lib
+          CIBW_REPAIR_WHEEL_COMMAND_WINDOWS: delvewheel repair --add-path C:\cibw\vendor\bin -w {dest_dir} {wheel}
+          CIBW_TEST_COMMAND: python {project}/../fork/ci/check_wheel.py
+        run: |
+          pip install cibuildwheel delvewheel
+          cibuildwheel --output-dir ../dist
+      - name: PyAV's own test suite (informational; tests needing the dropped codecs are expected to fail)
+        continue-on-error: true
+        shell: bash
+        run: |
+          python -m pip install dist/*.whl pytest numpy
+          mv pyav/av pyav/av.disabled
+          python -m pytest pyav/tests -q -p no:cacheprovider 2>&1 | tail -60 | tee dist/pyav-tests.txt
+      - uses: actions/upload-artifact@v6
+        with:
+          name: wheel
+          path: dist/
+          if-no-files-found: error
+
+  bundle:
+    needs: [sources, ffmpeg, wheel]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/download-artifact@v7
+        with:
+          path: in
+      - name: Assemble the release files (wheel, FFmpeg build, exact sources, build record)
+        env:
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -e
+          mkdir out
+          cp in/wheel/*.whl out/
+          cp in/ffmpeg-windows/ffmpeg-windows-x86_64.tar.gz out/
+          # Sources of everything compiled into the Windows build (the LGPL source offer points here).
+          python3 - <<'PY'
+          import glob, os, shutil, sys
+          sys.path.insert(0, "scripts")
+          import pkg
+          used = [pkg.ffmpeg_package, *pkg.codec_group, pkg.nvheaders_package, pkg.amfheaders_package, pkg.libvpl_package]
+          for p in used:
+              name = p.source_filename or p.source_url.split("/")[-1]
+              shutil.copy(os.path.join("in", "sources", name), "out")
+              print("source:", name, p.sha256)
+          PY
+          tar -czf out/build-scripts-and-patches.tar.gz scripts patches ci .github
+          PYAV_SHA=$(git ls-remote https://github.com/PyAV-Org/PyAV.git "refs/tags/${PYAV_REF}^{}" | cut -f1)
+          [ -n "$PYAV_SHA" ] || PYAV_SHA=$(git ls-remote https://github.com/PyAV-Org/PyAV.git "refs/tags/${PYAV_REF}" | cut -f1)
+          {
+            echo "LGPL-only FFmpeg and PyAV for LatencyRelay (Windows x64)"
+            echo "build run: $RUN_URL"
+            echo "fork commit (belugacat234/pyav-ffmpeg): $GITHUB_SHA"
+            echo "based on PyAV-Org/pyav-ffmpeg tag 8.1.1-2 (b84838a003b1626152ef530750d5c3e0022c3db9)"
+            echo "PyAV: $PYAV_REF ($PYAV_SHA), https://github.com/PyAV-Org/PyAV"
+            echo
+            cat in/ffmpeg-windows/ffmpeg-windows-x86_64.buildinfo.txt
+            echo
+            echo "MSYS2 toolchain packages (source of the libgcc_s_seh/libstdc++/libwinpthread/zlib1 DLLs):"
+            cat in/ffmpeg-windows/msys2-packages.txt
+            echo
+            echo "PyAV test suite (informational):"
+            cat in/wheel/pyav-tests.txt 2>/dev/null || echo "(not run)"
+          } > out/BUILDINFO.txt
+          (cd out && sha256sum * > SHA256SUMS.txt)
+          cat out/BUILDINFO.txt
+          cat out/SHA256SUMS.txt
+      - uses: actions/upload-artifact@v6
+        with:
+          name: release-bundle
+          path: out/
+          if-no-files-found: error
